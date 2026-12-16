@@ -1,34 +1,38 @@
-# Video İndirici
+# Kanarya • Windows
 
-yt-dlp ve ffmpeg tabanlı, son derece hafif (~625 KB), hızlı, koyu temalı ve 3D dokunsal (tactile) arayüze sahip modern masaüstü video & ses indirme yöneticisi.
+Kanarya, Windows için Rust ve WebView2 ile hazırlanmış bir video ve ses indirme uygulaması. İndirme işlemlerini yt-dlp ve FFmpeg yürütür.
 
-## Özellikler
+![Kanarya Windows arayüzü](docs/kanarya-windows.png)
 
-- **Ultra Hafif:** Yalnızca ~625 KB boyutunda tek bir çalıştırılabilir dosya (`VideoIndirici.exe`).
-- **Sade & Koyu Tema:** Abartılı efekt ve emoji içermeyen, düz renkler ve fiziksel hisli 3D dokunsal butonlarla tasarlanmış arayüz.
-- **Tek Satırda Hızlı İndirme:** Pencerenin ortasında konumlandırılmış link yapıştırma ve indirme alanı.
-- **Canlı İlerleme Takibi:** Gerçek zamanlı indirme yüzdesi, hız (MB/s), kalan süre (ETA) ve indirilen boyut göstergesi.
-- **3 Farklı İndirme Modu:**
-  - `[1] En Yüksek Kalite Video:` Orijinal çözünürlük, h264 + aac formatında MP4 (Varsayılan).
-  - `[3] 1080p Video:` 1080p sınırı ile dengeli dosya boyutu ve yüksek görüntü kalitesi.
-  - `[2] Sadece Ses:` Videodan ayrılmış yüksek kaliteli MP3 ses dosyası.
-- **Sistem Güncelleme:** Ayarlar menüsünden tek tıkla `yt-dlp -U` çalıştırma ve motoru güncelleme.
-- **Hedef Klasör Seçimi:** Varsayılan olarak Masaüstü seçilidir; Ayarlar üzerinden hedef klasör kolayca değiştirilebilir.
-- **Merkezi Başlatma:** Uygulama açıldığında ekran çözünürlüğüne göre otomatik olarak monitörün tam merkezinde açılır.
+## Kurulum
 
-## Gereksinimler
+1. [VideoIndirici.exe](VideoIndirici.exe) ve [yt-dlp.exe](yt-dlp.exe) dosyalarını aynı klasöre indir.
+2. [FFmpeg](https://ffmpeg.org/download.html) Windows paketinden `ffmpeg.exe` ve `ffprobe.exe` dosyalarını aynı klasöre koy.
+3. `VideoIndirici.exe` dosyasını çalıştır. Gerekirse [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) kur.
 
-Programın çalışabilmesi için `VideoIndirici.exe` ile aynı dizinde aşağıdaki bileşenlerin bulunması önerilir:
-- `yt-dlp.exe`
-- `ffmpeg.exe` & `ffprobe.exe`
+## Kullanım
 
-## Derleme (Kaynak Koddan)
+Bağlantıyı yapıştır, indirme modunu seç ve **İndir** düğmesine veya Enter tuşuna bas. Bağlantı alanındaki çarpı metni siler.
 
-Rust ve MSVC ortamınız kuruluysa projeyi derlemek için:
+| Mod | Çıktı |
+| --- | --- |
+| 1080p | Varsayılan seçenek. Yüksekliği en fazla 1080 piksel olan MP4 video. |
+| MAX | Mevcut en yüksek çözünürlükte MP4 video. |
+| MP3 | Yalnızca ses. |
 
-```cmd
-cd gui
-cargo build --release
+Kaynak çözünürlüğü bildirmiyorsa 1080p yerine MAX seçeneğini dene. Video MP4 kapsayıcısına yeniden paketlenir. Kaynak kodeğinin bu kapsayıcıyla uyumlu olması gerekir.
+
+**Değiştir** ile hedef klasörü seçebilirsin. Sağ panelde bu oturumun son 50 indirmesi görünür. Dosya satırına tıklayarak klasörünü açabilirsin. **Temizle** yalnızca listeyi boşaltır.
+
+**Ayarlar** bölümünden yt-dlp güncellemesini başlatabilir ve sistem günlüğünü inceleyebilirsin.
+
+## Kaynaktan derleme
+
+Windows üzerinde Rust, MSVC C++ derleme araçları ve Windows SDK gerekir. Depo kökünde çalıştır:
+
+```powershell
+cargo build --release --locked --manifest-path gui/Cargo.toml
+Copy-Item gui/target/release/video_indirici.exe VideoIndirici.exe
 ```
 
-veya kök dizindeki `derle.bat` dosyasını çalıştırabilirsiniz.
+Arayüz ve [Nunito yazı tipi](gui/src/Nunito-OFL.txt) derleme sırasında uygulamaya gömülür. İndirme araçları ayrı dosyalardır.

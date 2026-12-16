@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use tao::{
     dpi::{LogicalSize, PhysicalPosition},
@@ -247,13 +248,13 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
                     .arg("--newline")
                     .creation_flags(CREATE_NO_WINDOW)
                     .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
+                    .stderr(std::process::Stdio::null());
 
                 match cmd.spawn() {
                     Ok(mut child) => {
                         if let Some(out) = child.stdout.take() {
                             let reader = std::io::BufReader::new(out);
-                            for line in reader.lines().flatten() {
+                            for line in reader.lines().map_while(Result::ok) {
                                 let l = line.trim().to_string();
                                 if !l.is_empty() {
                                     let _ = proxy_clone.send_event(AppEvent::Js(serde_json::json!({
@@ -286,6 +287,13 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
             mode,
             target_dir,
         } => {
+            if !matches!(url::Url::parse(&url), Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.has_host()) {
+                let _ = proxy.send_event(AppEvent::Js(serde_json::json!({
+                    "type": "status", "status": "error", "message": "Geçerli bir HTTP veya HTTPS bağlantısı gir."
+                })));
+                return;
+            }
+            state.is_cancelled.store(false, Ordering::SeqCst);
             let target_path = if target_dir.trim().is_empty() {
                 get_default_download_dir()
             } else {
@@ -296,8 +304,6 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
             let proxy_clone = proxy.clone();
 
             thread::spawn(move || {
-                state_clone.is_cancelled.store(false, Ordering::SeqCst);
-
                 let ytdlp_path = find_ytdlp_path();
                 let ffmpeg_dir = find_ffmpeg_dir();
 
@@ -314,78 +320,71 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
 
                 cmd.arg("--newline");
 
-                match mode {
-                    1 => {
-                        // En Yuksek Kalite Video
-                        cmd.arg("-S")
-                            .arg("vcodec:h264,res,acodec:aac")
-                            .arg("--merge-output-format")
-                            .arg("mp4")
-                            .arg("-o")
-                            .arg("%(title)s.%(ext)s");
-                    }
-                    2 => {
-                        // Sadece Ses (MP3)
-                        cmd.arg("-x")
-                            .arg("--audio-format")
-                            .arg("mp3")
-                            .arg("-o")
-                            .arg("%(title)s.%(ext)s");
-                    }
-                    3 => {
-                        // 1080p Video (Boyut Tasarrufu)
-                        cmd.arg("-S")
-                            .arg("vcodec:h264,res:1080,acodec:aac")
-                            .arg("--merge-output-format")
-                            .arg("mp4")
-                            .arg("-o")
-                            .arg("%(title)s.%(ext)s");
-                    }
-                    _ => {
-                        cmd.arg("-S")
-                            .arg("vcodec:h264,res,acodec:aac")
-                            .arg("--merge-output-format")
-                            .arg("mp4")
-                            .arg("-o")
-                            .arg("%(title)s.%(ext)s");
-                    }
+                cmd.args(["--encoding", "utf-8", "--no-simulate", "--progress",
+                    "--print", "after_move:KANARYA:%(filepath)j", "-o", "%(title)s.%(ext)s"]);
+                if mode == 2 {
+                    cmd.args(["-x", "--audio-format", "mp3"]);
+                } else {
+                    let format = if mode == 3 { "bv*[height<=1080]+ba/b[height<=1080]" } else { "bv*+ba/b" };
+                    cmd.args(["-f", format, "-S", "res,vcodec:h264,acodec:aac",
+                        "--merge-output-format", "mp4", "--remux-video", "mp4"]);
                 }
-
-                cmd.arg(&url);
+                cmd.arg("--").arg(&url);
 
                 match cmd.spawn() {
                     Ok(mut child) => {
                         *state_clone.current_pid.lock().unwrap() = Some(child.id());
 
+                        if state_clone.is_cancelled.load(Ordering::SeqCst) {
+                            let _ = child.kill();
+                        }
                         let stdout = child.stdout.take();
                         let stderr = child.stderr.take();
 
                         // Handle stderr in a thread
-                        if let Some(err) = stderr {
+                        let errors = stderr.map(|err| {
                             let proxy_err = proxy_clone.clone();
                             thread::spawn(move || {
+                                let mut last_error = None;
                                 let reader = std::io::BufReader::new(err);
-                                for line in reader.lines().flatten() {
+                                for line in reader.lines().map_while(Result::ok) {
                                     let l = line.trim().to_string();
                                     if !l.is_empty() {
+                                        if l.starts_with("ERROR:") {
+                                            last_error = Some(l.clone());
+                                        }
                                         let _ = proxy_err.send_event(AppEvent::Js(serde_json::json!({
                                             "type": "log",
                                             "text": l
                                         })));
                                     }
                                 }
-                            });
-                        }
+                                last_error
+                            })
+                        });
 
                         // Handle stdout line by line
                         if let Some(out) = stdout {
                             let reader = std::io::BufReader::new(out);
-                            for line in reader.lines().flatten() {
+                            for line in reader.lines().map_while(Result::ok) {
                                 let l = line.trim().to_string();
                                 if l.is_empty() {
                                     continue;
                                 }
 
+                                if let Some(raw) = l.strip_prefix("KANARYA:") {
+                                    if let Ok(path) = serde_json::from_str::<PathBuf>(raw) {
+                                        if let (Some(name), Some(folder)) = (path.file_name(), path.parent()) {
+                                            let _ = proxy_clone.send_event(AppEvent::Js(serde_json::json!({
+                                                "type": "saved",
+                                                "file": name.to_string_lossy(),
+                                                "folder": folder,
+                                                "bytes": path.metadata().map(|m| m.len()).unwrap_or(0)
+                                            })));
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if let Some((pct, total_size, speed, eta)) = parse_progress(&l) {
                                     let _ = proxy_clone.send_event(AppEvent::Js(serde_json::json!({
                                         "type": "progress",
@@ -428,6 +427,7 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
                         let wait_res = child.wait();
                         *state_clone.current_pid.lock().unwrap() = None;
 
+                        let detail = errors.and_then(|t| t.join().ok()).flatten();
                         if state_clone.is_cancelled.load(Ordering::SeqCst) {
                             let _ = proxy_clone.send_event(AppEvent::Js(serde_json::json!({
                                 "type": "status",
@@ -445,7 +445,7 @@ fn handle_message(msg: ClientMessage, proxy: &EventLoopProxy<AppEvent>, state: &
                                     let _ = proxy_clone.send_event(AppEvent::Js(serde_json::json!({
                                         "type": "status",
                                         "status": "error",
-                                        "message": format!("Hata kodu: {}", status)
+                                        "message": detail.unwrap_or_else(|| format!("Hata kodu: {}", status))
                                     })));
                                 }
                                 Err(e) => {
@@ -476,9 +476,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
-        .with_title("Video Indirici")
-        .with_inner_size(LogicalSize::new(760.0, 540.0))
-        .with_min_inner_size(LogicalSize::new(600.0, 420.0))
+        .with_title("Kanarya")
+        .with_inner_size(LogicalSize::new(960.0, 620.0))
+        .with_min_inner_size(LogicalSize::new(650.0, 460.0))
         .build(&event_loop)?;
 
     // Ekranın ortasına konumlandır
@@ -498,7 +498,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let proxy_ipc = proxy.clone();
     let state_ipc = Arc::clone(&app_state);
 
-    let html_content = include_str!("ui.html");
+    let html_content = include_str!("ui.html")
+        .replace("<link rel=\"stylesheet\" href=\"kanarya.css\">", &format!("<style>{}</style>", include_str!("kanarya.css")))
+        .replace("Nunito.ttf", &format!("data:font/ttf;base64,{}", STANDARD.encode(include_bytes!("Nunito.ttf"))))
+        .replace("<script src=\"kanarya.js\"></script>", &format!("<script>{}</script>", include_str!("kanarya.js")));
 
     let webview = WebViewBuilder::new()
         .with_clipboard(true)
@@ -507,7 +510,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 handle_message(msg, &proxy_ipc, &state_ipc);
             }
         })
-        .with_html(html_content)
+        .with_html(&html_content)
         .build(&window)?;
 
     event_loop.run(move |event, _, control_flow| {
